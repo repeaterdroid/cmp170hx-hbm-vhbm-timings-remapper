@@ -576,10 +576,11 @@ static int cmd_set(uint32_t ndiv, long refresh)
     if (!rc) {
         sw_refresh_all();
         udelay(2);
-        rc = set_refresh(target_ref, 1);
     }
     if (!rc && !want_cl42) {
-        if ((cur_cl42 || (rd(FBPA_CONFIG1) & 0x7fu) >= 42u) && old_ref < (16u << 3) && target_ref >= (16u << 3))
+        /* Dropping to P8 (<60): shorten refresh if needed, step >=16 & switch CL->37 while still at P0, then drop PLL */
+        rc = set_refresh(target_ref, 1);
+        if (!rc && (cur_cl42 || (rd(FBPA_CONFIG1) & 0x7fu) >= 42u) && old_ref < (16u << 3) && target_ref >= (16u << 3))
             rc = set_refresh(16u << 3, 0);
         if (!rc && can_cl && ((rd(FBPA_CONFIG1) & 0x7fu) != 37u))
             apply_cl_tier(0, 0);
@@ -587,16 +588,33 @@ static int cmd_set(uint32_t ndiv, long refresh)
             rc = set_clock(old, coeff);
         if (!rc)
             rc = set_refresh(target_ref, 0);
-    } else if (!rc) {
+    } else if (!rc && can_cl && !cur_cl42) {
+        /*
+         * Stepping UP from P8 IDLE (<60, CL=37, tRFC=357, DLL=OFF) -> P0 BUSY (>=60, CL=46, tRFC=802/940, DLL=ON):
+         *   1. Load P0 row timings (tRFC=802/940) & enable HBM2e in-stack DLL *while still at 540-594 MHz* (run_ddll=0)
+         *      so HBMPLL NEVER runs at >2.1 GHz with C170_CONFIG0's tRFC=357 (157 ns < JEDEC 260-350 ns min) or DLL=OFF!
+         *   2. Lock HBMPLL at target P0 frequency and wait 10 us (>20x tDLLK) for in-stack DLL tracking.
+         *   3. Apply target REFRESH (shorten or lengthen) now that tRFC=802/940 is active, then run FBIO DDLL_CAL at P0.
+         */
+        apply_cl_tier(1, 0);
         rc = set_clock(old, coeff);
+        if (!rc) {
+            udelay(10);
+            rc = set_refresh(target_ref, 1);
+        }
         if (!rc)
             rc = set_refresh(target_ref, 0);
-        if (!rc && can_cl) {
-            if (!cur_cl42)
-                apply_cl_tier(1, 1);
-            else if (coeff != old)
-                recal_ddll_locked(rd(FBIO_BCAST), 0);
-        }
+        if (!rc)
+            recal_ddll_locked(rd(FBIO_BCAST), 0);
+    } else if (!rc) {
+        /* Staying inside P0 (>=60, tRFC=802/940 & CL=46 already loaded): shorten refresh -> PLL -> lengthen -> DDLL_CAL */
+        rc = set_refresh(target_ref, 1);
+        if (!rc)
+            rc = set_clock(old, coeff);
+        if (!rc)
+            rc = set_refresh(target_ref, 0);
+        if (!rc && can_cl && coeff != old)
+            recal_ddll_locked(rd(FBIO_BCAST), 0);
     }
     if (rc && fb_stopped) {
         const char *w = why; uint32_t wr_ = why_reg, wv = why_val;
