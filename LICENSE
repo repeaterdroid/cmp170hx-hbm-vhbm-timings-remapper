@@ -1,0 +1,13 @@
+GNU GENERAL PUBLIC LICENSE
+Version 2, June 1991
+
+SPDX-License-Identifier: GPL-2.0-only
+
+Kernel integration modules (`kernel/hbm_vrm.c`, `kernel/hbm_vrm.h`) and host MMIO tools
+(`tools/hbm_mclk_fb.c`, `tools/clean_rrl_inforom.py`) that interface with or derive from
+`gpu-unlock` / `170tune` are licensed under the GNU General Public License v2.0 only
+(GPL-2.0-only). See https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt for the full text.
+
+All original reverse-engineering documentation, register maps, PMBus protocols, timing
+derivations, and benchmark analyses in `README.md` and `kernel/gpu_unlock_integration.md`
+are additionally dedicated to the public domain under CC0 1.0 Universal.
