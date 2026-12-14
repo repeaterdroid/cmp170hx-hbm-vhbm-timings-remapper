@@ -106,11 +106,12 @@ sequenceDiagram
     Booter-->>GU: Booter halted, Port-2 host write enabled (zero GSP/PMU contention)
     GU->>PMGR: Bit-bang SMBus read IC_DEVICE_ID (0xAD)==0x01F4, R46 (0x46)==0x1224
     GU->>VRM: Write MFR_USER_PWD (0xF2) <- 0x7B34
-    VRM-->>GU: Verify STATUS_CML (0x7E) & 0x08 (PWD_MATCH == 1)
-    GU->>VRM: Smooth 2-LSB (12.5 mV) ramp on VOUT_COMMAND (0x21) from READ_VOUT (0x8B)
+    VRM-->>GU: Check STATUS_CML (0x7E) & 0x08 (PWD_MATCH; may stay 0 if latched across warm/EN reset)
+    GU->>VRM: Smooth 2-LSB (12.5 mV) ramp on VOUT_COMMAND (0x21) from READ_VOUT (0x8B) (strobes DAC latch even if PWD_MATCH==0!)
+    VRM-->>GU: Verify live READ_VOUT (0x8B) tracks target / latched VOUT_COMMAND within [-20, +25] mV
     GU->>PMGR: Release I2C override pads back to PMGR HW master (hbm_vrm_relock=0)
     GU->>GU: Apply 3-way A100 CL=42 pre-scrub + 64/80 GiB NISO ECC scrub
-    GU->>GSP: Hand over device -> GSP-RM runs 1,728 MHz FBFALCON training AT target VHBM!
+    GU->>GSP: Hand over device -> GSP-RM runs 1,728 MHz FBFALCON training AT verified VHBM!
 ```
 
 ### Critical `MP2888B` Hardware Rules Discovered
@@ -121,10 +122,16 @@ sequenceDiagram
    - `0x00CC` = `1,275.00 mV`
    - `0x00D0` = `1,300.00 mV` *(well inside JEDEC HBM2e `1.32 V` absolute max; water-cooled HBM stays `25–57 °C` and MP2888B VRM stays `26–34 °C` at `200 W`)*
 3. **The `0x69AD` Wrong-Password Lockout Trap (`hbm_vrm_relock=0`):**
-   - VBIOS Falcon writes `0x69AD` to `MFR_USER_PWD (0xF2)` after its own init. On `MP2888B`, `0x69AD` is intentionally a *non-matching* password that clears `PWD_MATCH` (`0x7E & 0x08`) **and latches a wrong-password security lockout** ignoring subsequent `0x7B34` unlocks until `EN` / `12 V` cycles on an ATX cold Power-On Reset.
-   - Leaving `hbm_vrm_relock=0` avoids latching the controller from Linux. *(Note: during a warm `PERST#` reboot, VBIOS POST itself runs `func_04bd` and sends `0x69AD` if `PWD_MATCH` was left open—retaining the already-programmed `VOUT_COMMAND` across warm reboots while requiring an ATX power cycle if stepping voltage down later.)*
-4. **Ramp from Live `READ_VOUT (0x8B)`, Not Cached `VOUT_COMMAND (0x21)`:**
-   - If ATX power cycles (`EN` toggles) while a secondary 12 V GPU PSU stays live, `MP2888B` retains the previous `VOUT_COMMAND` in SRAM while resetting its buck output to `VBOOT = 1,200 mV`. `hbm_vrm.c` checks **both** `VOUT_CMD` and live `READ_VOUT` and starts its `12.5 mV`/step ramp from `READ_VOUT`, preventing single-step `87–100 mV` inrush jumps.
+   - VBIOS Falcon (`func_9649` @ `IMEM+0x9649`) writes `0x69AD` to `MFR_USER_PWD (0xF2)` after its own init. On `MP2888B`, `0x69AD` is intentionally a *non-matching* password that clears `PWD_MATCH` (`0x7E & 0x08`) **and latches a wrong-password security lockout** ignoring subsequent `0x7B34` unlocks until a full `12 V` cold Power-On Reset drains `VCC` below UVLO.
+   - Leaving `hbm_vrm_relock=0` avoids latching the controller from Linux. *(During a warm `PERST#` reboot after an unlocked session, VBIOS POST itself executes `func_9649` and sends `0x69AD`—preserving the already-programmed `VOUT_COMMAND` across warm reboots while requiring a `12 V` cold POR if changing to a different VID code later.)*
+4. **Multi-PSU / Host-Reset `EN` Glitch (`VBOOT = 1,201 mV` vs. Cached `VOUT_CMD = 0x00D0`) & DAC Re-Latch Recovery Without Cold POR:**
+   - On multi-PSU rigs (e.g., host ATX + PSU-1 feeding GPUs 0–3 while auxiliary PSU-2 feeds GPUs 4–7, or across an unclean host reset button cycle where `12 V` standby/bulk capacitance keeps `MP2888B` digital SRAM alive), `MP2888B`'s **`EN` pin can toggle LOW → HIGH without a `12 V` UVLO reset**.
+   - Across that `EN` toggle, `MP2888B` digital SRAM **retains** both `VOUT_COMMAND` (`0x21 = 0x00D0` = `1,300 mV`) **and** the `0x69AD` security latch (`PWD_MATCH == 0`, `MFR_WRITE_PROTECT` `0x13 = 0x63`), **while its analog output reference DAC soft-starts back to `VBOOT = 1,200 mV` (`READ_VOUT = 1,200–1,201 mV`)**!
+   - **Crucial Silicon Finding:** If pre-driver code aborts when `0x7B34` fails to set `PWD_MATCH == 1` (or checks only `VOUT_COMMAND == target_code`), those cards silently boot at `1,201 mV` (`FBFALCON` trains at `1.20 V` and high-`NDIV` HBM clocks lose `100 mV` of headroom). Pre-driver testing proved that **even while `PWD_MATCH == 0` blocks changing `VOUT_COMMAND` to a *different* VID code, issuing the `VOUT_COMMAND` (`0x21`) SMBus write ramp (`0x00C2 → ... → 0x00D0`) still strobes `MP2888B`'s internal DAC reference latch**, immediately restoring live `READ_VOUT` from `1,201 mV` → `1,300–1,301 mV` with zero physical PSU power cycle!
+   - Accordingly, [`kernel/hbm_vrm.c`](kernel/hbm_vrm.c):
+     1. Requires **both** `VOUT_COMMAND == target_code` **and** live `READ_VOUT (0x8B)` within `[-20, +25] mV` before early-returning.
+     2. Anchors its `12.5 mV`/step (`2-LSB`) ramp from live `READ_VOUT (0x8B)` rather than cached `VOUT_COMMAND (0x21)`.
+     3. **Continues through the `VOUT_COMMAND (0x21)` ramp even when `PWD_MATCH == 0`** so any `EN`-reset `VBOOT` fallback is automatically re-latched back onto the DAC pre-driver before `GSP-RM` and `FBFALCON` run `1,728 MHz` link training.
 
 ---
 

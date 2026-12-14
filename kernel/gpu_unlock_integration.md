@@ -88,7 +88,8 @@ static bool row_remap_lock(struct unlock_transaction_work *work, u32 *lo, u32 *h
 
 3. **Invoke `gu_hbm_vrm_apply()` Right Before Full-VRAM ECC Scrub, and Keep `MMU_LOCK` Across Handover:**
    - Calling `gu_hbm_vrm_apply(work->pdev, work->bar, work->bar_len)` immediately before `unlock_transaction_scrub(work)` ensures:
-     - `HBMVDD` is ramped smoothly (`12.5 mV`/step) to `1,250–1,300 mV` **before** both the 64/80 GiB NISO hardware ECC scrub and `GSP-RM`'s `1,728 MHz` `FBFALCON` 2D link training.
+     - `HBMVDD` is ramped smoothly (`12.5 mV`/step, anchored from live `READ_VOUT`) to `1,250–1,300 mV` **before** both the 64/80 GiB NISO hardware ECC scrub and `GSP-RM`'s `1,728 MHz` `FBFALCON` 2D link training.
+     - **Automatic Multi-PSU / `EN`-Reset `VBOOT` (`1,200 mV`) DAC Re-Latch:** Even if a prior warm reboot ran VBIOS POST `func_9649` (`0x69AD`, latching `PWD_MATCH == 0`) and an unclean host reset toggled `MP2888B` `EN` on one PSU bank (dropping live `READ_VOUT` back to `VBOOT = 1,201 mV` while SRAM kept `VOUT_COMMAND = 0x00D0`), `hbm_vrm.c` pulses the `VOUT_COMMAND (0x21)` write ramp regardless of `PWD_MATCH`, strobing `MP2888B`'s DAC reference latch to restore live `1,300 / 1,275 mV` output without requiring a physical `12 V` cold power-off.
    - During final handover (`family->handover`), replace `GU_MMU_LOCK_ADDR_LO_OFFSET` (`0x001fa82c`) and `GU_MMU_LOCK_ADDR_HI_OFFSET` (`0x001fa830`) with `rr_lo` / `rr_hi` instead of clearing `MMU_LOCK`, so `GSP-RM` sees the spare-row reservation above `WPR2` identically to an A100 VBIOS.
 
 4. **Add `hbm_vrm.o` to `Kbuild`** and configure `/etc/modprobe.d/gpu-unlock-hbm.conf` + kernel cmdline:
