@@ -447,35 +447,52 @@ static bool apply_hbm_vdd(struct pci_dev *pdev, void __iomem *bar, resource_size
 		}
 	}
 	if (!(cml_unlock & MP2888_CML_PWD_MATCH)) {
-		pci_warn(pdev, "gpu_unlock: HBMVDD 0x26 unlock did not set PWD_MATCH after 3 tries (ret=%d CML=%#04x); 12V cold POR required if previously locked\n",
+		/*
+		 * Do NOT abort before the VOUT_CMD (0x21) ramp!
+		 * After VBIOS POST func_9649 (0x69AD) latches MFR_USER_PWD, PWD_MATCH
+		 * stays 0 until a 12V cold POR (blocking changes to a *different* VOUT_CMD
+		 * code), HOWEVER if an ATX/riser EN glitch dropped live READ_VOUT back to
+		 * VBOOT (1200 mV) while SRAM retained VOUT_CMD (e.g. 0x00d0 = 1300 mV),
+		 * issuing the VOUT_CMD (0x21) SMBus write ramp still triggers MP2888B's
+		 * DAC reference latch and immediately restores live READ_VOUT to VOUT_CMD.
+		 */
+		pci_warn(pdev, "gpu_unlock: HBMVDD 0x26 PWD_MATCH latched (ret=%d CML=%#04x); pulsing VOUT_CMD to latch DAC (12V cold POR required to change code)\n",
 			 ret, cml_unlock);
-		goto done;
 	}
 
 	/*
 	 * Smooth 12.5 mV (2-LSB) ramp starting from live READ_VOUT (not stale VOUT_CMD,
 	 * which stays cached in MP2888B SRAM if ATX EN toggled while 12V VIN stayed up).
+	 * If PWD_MATCH is latched and VOUT_CMD is already higher/lower than target_code,
+	 * ramp up to max(target_code, vcmd_before) when recovering from VBOOT so the
+	 * cached VOUT_CMD code is guaranteed to be pulsed and latched onto the DAC.
 	 */
-	cur = (u16)((rvout_before * 100u + 312u) / 625u);
-	if (cur < HBM_SANITY_MIN_CODE)
-		cur = HBM_SANITY_MIN_CODE;
-	if (cur > HBM_SANITY_MAX_CODE)
-		cur = HBM_SANITY_MAX_CODE;
-	if (cur == target_code)
-		cur = (target_code >= HBM_SANITY_MIN_CODE + 2u) ? (u16)(target_code - 2u) : (u16)(target_code + 2u);
-	while (cur != target_code) {
-		if (cur < target_code)
-			next = (target_code - cur > 2u) ? (u16)(cur + 2u) : target_code;
-		else
-			next = (cur - target_code > 2u) ? (u16)(cur - 2u) : target_code;
-		ret = i2c2_write_word(bar, HBMVDD_ADDR7, MP2888_REG_VOUT_CMD, next);
-		if (ret) {
-			pci_warn(pdev, "gpu_unlock: HBMVDD 0x26 write VOUT_CMD=%#06x failed (%d)\n",
-				 next, ret);
-			goto done;
+	{
+		u16 ramp_goal = (!(cml_unlock & MP2888_CML_PWD_MATCH) &&
+				 rvout_before + 25u < ((vcmd_before * 625u) / 100u))
+				? vcmd_before : target_code;
+
+		cur = (u16)((rvout_before * 100u + 312u) / 625u);
+		if (cur < HBM_SANITY_MIN_CODE)
+			cur = HBM_SANITY_MIN_CODE;
+		if (cur > HBM_SANITY_MAX_CODE)
+			cur = HBM_SANITY_MAX_CODE;
+		if (cur == ramp_goal)
+			cur = (ramp_goal >= HBM_SANITY_MIN_CODE + 2u) ? (u16)(ramp_goal - 2u) : (u16)(ramp_goal + 2u);
+		while (cur != ramp_goal) {
+			if (cur < ramp_goal)
+				next = (ramp_goal - cur > 2u) ? (u16)(cur + 2u) : ramp_goal;
+			else
+				next = (cur - ramp_goal > 2u) ? (u16)(cur - 2u) : ramp_goal;
+			ret = i2c2_write_word(bar, HBMVDD_ADDR7, MP2888_REG_VOUT_CMD, next);
+			if (ret) {
+				pci_warn(pdev, "gpu_unlock: HBMVDD 0x26 write VOUT_CMD=%#06x failed (%d)\n",
+					 next, ret);
+				goto done;
+			}
+			usleep_range(600, 900);
+			cur = next;
 		}
-		usleep_range(600, 900);
-		cur = next;
 	}
 
 	usleep_range(1500, 2200);
@@ -495,18 +512,33 @@ done:
 	}
 	(void)i2c2_read_byte(bar, HBMVDD_ADDR7, MP2888_REG_STATUS_CML, &cml_lock);
 
-	if (vcmd_after == target_code) {
-		pci_info(pdev,
-			 "gpu_unlock: HBMVDD 0x26 applied %u mV: VOUT_CMD %#06x -> %#06x, READ_VOUT %u -> %u mV (CML %#04x -> %#04x -> %#04x, relock=%u)\n",
-			 target_mv_exact, vcmd_before, vcmd_after, rvout_before, rvout_after,
-			 cml_before, cml_unlock, cml_lock, hbm_vrm_relock ? 1u : 0u);
-		return true;
-	} else {
-		pci_warn(pdev,
-			 "gpu_unlock: HBMVDD 0x26 target %#06x (%u mV) incomplete: live VOUT_CMD=%#06x READ_VOUT=%u mV (CML %#04x -> %#04x -> %#04x)\n",
-			 target_code, target_mv_exact, vcmd_after, rvout_after,
-			 cml_before, cml_unlock, cml_lock);
-		return false;
+	{
+		unsigned int latched_mv = (vcmd_after * 625u) / 100u;
+		bool tracks_target = (vcmd_after == target_code &&
+				      rvout_after + 20u >= target_mv_exact &&
+				      rvout_after <= target_mv_exact + 25u);
+		bool tracks_latched = (rvout_after + 20u >= latched_mv &&
+				       rvout_after <= latched_mv + 25u);
+
+		if (tracks_target) {
+			pci_info(pdev,
+				 "gpu_unlock: HBMVDD 0x26 applied %u mV: VOUT_CMD %#06x -> %#06x, READ_VOUT %u -> %u mV (CML %#04x -> %#04x -> %#04x, relock=%u)\n",
+				 target_mv_exact, vcmd_before, vcmd_after, rvout_before, rvout_after,
+				 cml_before, cml_unlock, cml_lock, hbm_vrm_relock ? 1u : 0u);
+			return true;
+		} else if (tracks_latched) {
+			pci_info(pdev,
+				 "gpu_unlock: HBMVDD 0x26 DAC latched at VOUT_CMD=%#06x (%u mV): READ_VOUT %u -> %u mV (requested %#06x/%u mV awaits 12V cold POR; CML %#04x -> %#04x)\n",
+				 vcmd_after, latched_mv, rvout_before, rvout_after,
+				 target_code, target_mv_exact, cml_before, cml_lock);
+			return true;
+		} else {
+			pci_warn(pdev,
+				 "gpu_unlock: HBMVDD 0x26 target %#06x (%u mV) incomplete: live VOUT_CMD=%#06x READ_VOUT=%u -> %u mV (CML %#04x -> %#04x -> %#04x)\n",
+				 target_code, target_mv_exact, vcmd_after, rvout_before, rvout_after,
+				 cml_before, cml_unlock, cml_lock);
+			return false;
+		}
 	}
 }
 
