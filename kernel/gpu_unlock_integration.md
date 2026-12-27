@@ -102,3 +102,24 @@ options gpu_unlock hbm_vdd_mv=1275 hbm_vdd_overrides=05:1300,0c:1300,1f:1300 hbm
 gpu_unlock.targets=all gpu_unlock.hbm_governor=0 gpu_unlock.row_remap=all
 ```
 Rebuild DKMS and `initramfs` (`sudo update-initramfs -u -k $(uname -r)`).
+
+---
+
+## 4. Fully Flashed A100 80 GB PCIe VBIOS (`10de:20b5`) Modded CMP 170HX Cards
+
+Hardware-modified CMP 170HX cards that already carry an A100 80 GB PCIe PCI ID (`10de:20b5`, SubSys `10de:1533`) and full A100 VBIOS (e.g., `92.00.A0.00.03`) boot natively with `81,920 MiB` (`20 FBPAs`) and ECC enabled, but leave all HBM PLL / FBPA / Port-2 I2C PLMs closed (`0xffffffcf` / `0x8014ffcf`) and run at `1,512 MHz` (`NDIV 56`, `CL=39`, `CONFIG0 = 0x1a5ecb48`).
+
+To enable `MP2888B` `VHBM` control and live `hbm_mclk_fb` `CL=46` overclocking on `10de:20b5`:
+
+1. **Register `GA100(0x20b5)`** (in `gpu-unlock` `recipes.c`, or in a `cmpunlocker` SEC2 post-bootloader hook before GSP-RM starts) and open **only the required PLMs** — **do not** apply `20c2` geometry (`FBPA_CFG1` / `LOCAL_MEMORY_RANGE`), `fb_length`, or SM-reconfig overrides since `20b5` already boots 80 GiB natively:
+   - `0x001fa7cc` (`WPR_CFG_PLM` ← `0xfffff0ff`) and `0x001fa7c4` (`WPR_PLM` ← `0xffffffff`)
+   - `0x009a0148` (`FBPA_CFG_PLM` ← `0xffffffff`)
+   - `0x009a0168` (`FBPA_REF_PLM` ← `0xffffffff`)
+   - `0x009a3c7c` (`FBPA_PLL_PLM` ← `0xffffffff`)
+   - `0x0000d7a8` / `0x0000d7d8` (`PMGR_I2C2_PLM` ← `0xffffffff`)
+2. **`MP2888B` Identity & Unlock Behavior on `92.00.A0.00.03`:**
+   - Modded 170HX boards retain the exact same `MP2888B @ Port-2 0x26` controller (`IC_DEVICE_ID = 0x01F4`, `R46 = 0x1224`, `VMAX = 0x00F8`). `hbm_vrm.c` verifies both IDs before touching I2C, so non-MP2888B retail boards are safely skipped.
+   - Observed pre-GSP state on `92.00.A0.00.03`: `VOUT_COMMAND = 0x00C8` (`1,250 mV`), live `READ_VOUT = 1,200–1,201 mV`, `STATUS_CML = 0x00`. Notably, `92.00.A0.00.03` POST does not latch the `0x69AD` wrong-password lockout, so `0x7B34` unlocks directly (`CML 0x00 → 0x08`) and ramps live `READ_VOUT` cleanly to `1,274–1,275 mV` (`VOUT_COMMAND = 0x00CC`) without a cold POR.
+3. **Runtime Switching (`tools/hbm_mclk_fb.c`):**
+   - `hbm_mclk_fb` auto-discovers `10de:20b5` alongside `20c2`/`2082` and switches live from stock `NDIV 56` (`1,512 MHz`, `CL=39`, `REF=6`) to `NDIV 81–84` (`2,187–2,268 MHz`, Tight `CL=46`, `REF=24`).
+   - Stepping below `NDIV 60` keeps the HBM2e in-stack DLL **ON** (`MR1[7]=1`) above `NDIV 24` (`648 MHz`) so returning to intermediate clocks such as stock `NDIV 56` (`1,512 MHz`) remains safe while `NDIV 20..22` P8 idle still disables the DLL.

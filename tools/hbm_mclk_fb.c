@@ -92,7 +92,7 @@
 
 #define CL42_NDIV_MIN    60u
 
-/* Low-clock tier (NDIV < 60, e.g. IDLE 20..22 = 540..594 MHz): CMP 170HX Strap-7 CL=37, DLL OFF */
+/* Low-clock tier (NDIV < 60): CMP 170HX Strap-7 CL=37 (DLL OFF <= 648 MHz, DLL ON > 648 MHz) */
 #define C170_CONFIG0     0x18569143u
 #define C170_CONFIG1     0x3926c525u
 #define C170_CONFIG2     0x88190911u
@@ -102,7 +102,9 @@
 #define C170_RD_PIPE     0x0a2c7444u
 #define C170_RD_TURN     0x0bb800b1u
 #define C170_DQS_GATE    0x02baff4eu
-#define C170_MRS1        0x00100019u  /* MR1[7]=0 (HBM2e in-stack DLL OFF below 600 MHz), WR=25 */
+#define C170_MRS1_DLLOFF 0x00100019u  /* MR1[7]=0 (HBM2e in-stack DLL OFF <= 648 MHz), WR=25 */
+#define C170_MRS1_DLLON  0x00100099u  /* MR1[7]=1 (HBM2e in-stack DLL ON > 648 MHz), WR=25 */
+#define DLL_OFF_NDIV_MAX 24u
 #define C170_MRS2        0x00200019u
 #define C170_MRS3        0x003000ebu
 
@@ -337,7 +339,7 @@ static void recal_ddll_locked(uint32_t fbio0, int restore_fbio)
     pri_fence();
 }
 
-static void apply_cl_tier(int to_cl42, int run_ddll)
+static void apply_cl_tier(int to_cl42, int run_ddll, int dll_off)
 {
     uint32_t a_cfg0 = use_loose_row ? A100_CONFIG0_LOOSE : A100_CONFIG0_TIGHT;
     uint32_t a_cfg1 = use_loose_row ? A100_CONFIG1_LOOSE : A100_CONFIG1_TIGHT;
@@ -357,7 +359,7 @@ static void apply_cl_tier(int to_cl42, int run_ddll)
     uint32_t t_248  = to_cl42 ? A100_RD_PIPE  : C170_RD_PIPE;
     uint32_t t_250  = to_cl42 ? A100_RD_TURN  : C170_RD_TURN;
     uint32_t t_254  = to_cl42 ? A100_DQS_GATE : C170_DQS_GATE;
-    uint32_t t_mrs1 = to_cl42 ? a_mrs1        : C170_MRS1;
+    uint32_t t_mrs1 = to_cl42 ? a_mrs1        : (dll_off ? C170_MRS1_DLLOFF : C170_MRS1_DLLON);
     uint32_t t_mrs2 = to_cl42 ? A100_MRS2     : C170_MRS2;
     uint32_t t_mrs3 = to_cl42 ? a_mrs3        : C170_MRS3;
     uint32_t fbio0  = rd(FBIO_BCAST);
@@ -578,16 +580,23 @@ static int cmd_set(uint32_t ndiv, long refresh)
         udelay(2);
     }
     if (!rc && !want_cl42) {
-        /* Dropping to P8 (<60): shorten refresh if needed, step >=16 & switch CL->37 while still at P0, then drop PLL */
+        /* Dropping below NDIV 60: shorten refresh if needed, switch CL->37 (DLL OFF only <= 648 MHz), then drop PLL */
+        int dll_off = (ndiv <= DLL_OFF_NDIV_MAX);
+        uint32_t want_mrs1 = dll_off ? C170_MRS1_DLLOFF : C170_MRS1_DLLON;
+
         rc = set_refresh(target_ref, 1);
         if (!rc && (cur_cl42 || (rd(FBPA_CONFIG1) & 0x7fu) >= 42u) && old_ref < (16u << 3) && target_ref >= (16u << 3))
             rc = set_refresh(16u << 3, 0);
-        if (!rc && can_cl && ((rd(FBPA_CONFIG1) & 0x7fu) != 37u))
-            apply_cl_tier(0, 0);
+        if (!rc && can_cl && (((rd(FBPA_CONFIG1) & 0x7fu) != 37u) || rd(FBPA_MRS1) != want_mrs1))
+            apply_cl_tier(0, 0, dll_off);
         if (!rc)
             rc = set_clock(old, coeff);
         if (!rc)
             rc = set_refresh(target_ref, 0);
+        if (!rc && can_cl && !dll_off && coeff != old) {
+            udelay(10);
+            recal_ddll_locked(rd(FBIO_BCAST), 0);
+        }
     } else if (!rc && can_cl && !cur_cl42) {
         /*
          * Stepping UP from P8 IDLE (<60, CL=37, tRFC=357, DLL=OFF) -> P0 BUSY (>=60, CL=46, tRFC=802/940, DLL=ON):
@@ -596,7 +605,7 @@ static int cmd_set(uint32_t ndiv, long refresh)
          *   2. Lock HBMPLL at target P0 frequency and wait 10 us (>20x tDLLK) for in-stack DLL tracking.
          *   3. Apply target REFRESH (shorten or lengthen) now that tRFC=802/940 is active, then run FBIO DDLL_CAL at P0.
          */
-        apply_cl_tier(1, 0);
+        apply_cl_tier(1, 0, 0);
         rc = set_clock(old, coeff);
         if (!rc) {
             udelay(10);
@@ -633,7 +642,7 @@ static int cmd_set(uint32_t ndiv, long refresh)
             return 4;
         }
         if (can_cl && (((rd(FBPA_CONFIG1) & 0x7fu) == 46u) != cur_cl42))
-            apply_cl_tier(cur_cl42, cur_cl42);
+            apply_cl_tier(cur_cl42, cur_cl42, ndiv_of(old) <= DLL_OFF_NDIV_MAX);
         set_refresh(old_ref, 1);
         set_refresh(old_ref, 0);
         why = w; why_reg = wr_; why_val = wv;
@@ -706,7 +715,7 @@ static void scan_gpus(void)
         if (e->d_name[0] == '.' || sysfs_hex(e->d_name, "vendor") != 0x10de)
             continue;
         dev = sysfs_hex(e->d_name, "device");
-        if (dev != 0x20c2 && dev != 0x2082)
+        if (dev != 0x20c2 && dev != 0x2082 && dev != 0x20b5)
             continue;
         if (strlen(e->d_name) >= sizeof(gpus[0].bdf))
             continue;
@@ -758,7 +767,7 @@ int main(int argc, char **argv)
     }
     scan_gpus();
     if (!bdf) {
-        if (!ngpus) { fprintf(stderr, "no CMP 170HX found (10de:20c2 / 10de:2082)\n"); return 1; }
+        if (!ngpus) { fprintf(stderr, "no GA100 CMP 170HX / A100-flashed 170HX found (10de:20c2 / 10de:2082 / 10de:20b5)\n"); return 1; }
         if (idx < 0 || idx >= ngpus) { fprintf(stderr, "GPU index %d out of range, %d found\n", idx, ngpus); return 1; }
         bdf = gpus[idx].bdf;
     }
