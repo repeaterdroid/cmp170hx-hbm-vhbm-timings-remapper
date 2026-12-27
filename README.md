@@ -187,6 +187,18 @@ A key hypothesis emerged during testing:
 3. **Caveat Checked (Why Booting `1,728 MHz` at `CL=37` Does Not Hurt `CL=46` Analog Eye Centering):**
    - During `GSP-RM`'s `P0` init, `FBFALCON` trains `1,728 MHz` at `CL=37` before `hbm_mclk_fb` transitions to `CL=46` + A100 `0x248/0x250/0x254`. Because `CL` and `0x248/0x250/0x254` are synchronous **integer-cycle** FIFO/gate counters while `FBFALCON`'s per-bit DQ deskew and `VREFDQ` calibrate **sub-UI analog** pin skew and voltage threshold, shifting integer `CL` later via `AUTO_MRS` + `DDLL_CAL` preserves the `3.456 Gbps @ 1.275–1.30 V` analog eye center intact.
 
+### 5.3. Empirical Verification on Fully Flashed A100 80 GB PCIe VBIOS (`10de:20b5`, `92.00.A0.00.03`) Modded CMP 170HX
+
+We also validated this stack on a 4× **modded CMP 170HX fully flashed to A100 80 GB PCIe (`10de:20b5`, SubSys `10de:1533`, VBIOS `92.00.A0.00.03`, `81,920 MiB` / `20 FBPAs`)** by opening only the HBM/I2C PLMs (`0x9a0148`, `0x9a0168`, `0x9a3c7c`, `0xd7a8/d7d8`) via SEC2 Booter prior to GSP-RM boot (no geometry/SM overrides):
+
+- **Pre-GSP `MP2888B` (`Port-2 @ 0x26`):** All 4 cards matched `IC_DEVICE_ID=0x01F4`, `R46=0x1224`, `VMAX=0x00F8`, booting with `VOUT_COMMAND=0x00C8 (1,250 mV)` but live `READ_VOUT=1,200–1,201 mV` (`STATUS_CML=0x00`). Sending `0x7B34` unlocked all 4 cards cleanly (`CML 0x00 → 0x08`) and ramped `READ_VOUT` to **`1,274–1,275 mV`** (`0x00CC`).
+- **Per-Card `CL=46` Scaling (`Tight 5/5 + FAW=24 + REF=24`):**
+  - Stock (`NDIV 56`, `1,512 MHz`, `CL=39`, `REF=6`, `1,201 mV`): **`1,670–1,673 GB/s`** Copy (`6.69 TB/s` 4-card aggregate).
+  - Pre-voltage GPU 0 (`1,201 mV` + Tight `CL=46`): clean up to `NDIV 80` (`2,160 MHz`, `2,479.4 GB/s`, `+48.2%`; wall at `NDIV 82`).
+  - At **`1,275 mV` + Tight `CL=46`**: GPUs 0/2/3 passed 8 s stress cleanly up to **`NDIV 82` (`2,214 MHz`, `2,531–2,537 GB/s`, `+51.5%`)** (wall at `84`) and GPU 1 up to **`NDIV 84` (`2,268 MHz`, `2,585.7 GB/s`, `+54.6%`)** (wall at `85`).
+  - **Fleet-Wide Validation (`NDIV 81 = 2,187 MHz`, `1,275 mV`, Tight `CL=46`):** **`2,500–2,505 GB/s`** per card (**`10.01 TB/s` 4-card sustained Copy, `+49.6%`**), passing 60 s simultaneous 4-card `47.3 GiB/card` (`189.3 GiB` total, `~385 TB` traffic) stress with **`0/0` ECC** and **`0` Xids** (HBM `60–65 °C`), followed by live 4-card TP4+EP4 vLLM inference with `0/0` ECC.
+- **Physics Cross-Check:** The `20b5` (`1,512 MHz` boot-trained) fleet ceiling (`NDIV 82–84` at `1.275 V`) sits ~3–4 notches below the `20c2` (`1,728 MHz` boot-trained) top bins (`NDIV 85–88`), directly corroborating Section 5.2 while still unlocking ~`+50%` real HBM2e bandwidth on already-flashed `20b5` cards.
+
 ---
 
 ## 6. Unlocking & Maintaining Hardware HBM2e Row Remapper (`RRL`) on 170HX VBIOS

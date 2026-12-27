@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * GA100 CMP 170HX (10de:20c2) pre-driver HBMVDD (MP2888B @ Port-2 0x26)
- * voltage configuration and optional A100 80GB Strap-7 controller timings.
+ * GA100 CMP 170HX (10de:20c2 / 10de:2082) and A100-VBIOS-flashed 170HX (10de:20b5)
+ * pre-driver HBMVDD (MP2888B @ Port-2 0x26) voltage configuration and optional
+ * A100 80GB Strap-7 controller timings.
  *
  * Runs at the end of gpu_unlock's pre-driver transaction after Port-2 I2C
  * PLMs (0x0000d7a8 / 0x0000d7d8) are opened and SEC2/Booter have stopped,
@@ -574,6 +575,7 @@ done:
 #define FBPA_PRI_FENCE		0x001211fcu
 
 #define CMP170_S7_CONFIG0	0x18569143u
+#define A100_PCIE_S7_CONFIG0	0x1a5ecb48u /* A100 80GB PCIe 92.00.A0.00.03 Strap-7 (1512 MHz, CL=39) */
 #define A100_S7_CONFIG0		0x1b62f24cu /* RC=76, RFC=754, RAS=49, RP=27 */
 #define A100_S7_CONFIG1_CL42	0x3957c52au /* CL=42, WL=10, RD_RCD=31, WR_RCD=21 */
 #define CONFIG1_RCD_MASK	0x03ffc000u
@@ -631,7 +633,7 @@ static void apply_a100_timings(struct pci_dev *pdev, void __iomem *bar, resource
 		pci_warn(pdev, "gpu_unlock: FBPA timing PLM closed (%#010x); skipping A100 timings\n", plm);
 		return;
 	}
-	if (cfg0 != CMP170_S7_CONFIG0 && cfg0 != A100_S7_CONFIG0) {
+	if (cfg0 != CMP170_S7_CONFIG0 && cfg0 != A100_PCIE_S7_CONFIG0 && cfg0 != A100_S7_CONFIG0) {
 		pci_warn(pdev, "gpu_unlock: unexpected Strap-7 CONFIG0=%#010x; skipping A100 timings\n", cfg0);
 		return;
 	}
@@ -733,7 +735,7 @@ static void apply_a100_timings(struct pci_dev *pdev, void __iomem *bar, resource
 
 void gu_hbm_vrm_apply(struct pci_dev *pdev, void __iomem *bar, resource_size_t bar_len)
 {
-	if (!bar || pdev->device != 0x20c2)
+	if (!bar || (pdev->device != 0x20c2 && pdev->device != 0x2082 && pdev->device != 0x20b5))
 		return;
 	mutex_lock(&hbm_vrm_lock);
 	(void)apply_hbm_vdd(pdev, bar, bar_len);

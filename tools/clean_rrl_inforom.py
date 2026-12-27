@@ -67,7 +67,7 @@ def discover_ga100_bdfs(pi) -> list[str]:
         try:
             v = int((dev / "vendor").read_text(), 16)
             d = int((dev / "device").read_text(), 16)
-            if v == 0x10DE and d in (0x20C2, 0x2082) and d in pi.SUPPORTED_DEVICES:
+            if v == 0x10DE and d in (0x20C2, 0x2082, 0x20B5) and d in pi.SUPPORTED_DEVICES:
                 out.append(dev.name.lower())
         except Exception:
             pass
