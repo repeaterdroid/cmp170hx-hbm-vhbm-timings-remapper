@@ -236,7 +236,7 @@ Aggressive HBM overclock sweeps that trigger transient `Xid 94` uncorrectable EC
 ```text
 cmp170hx-hbm-vhbm-timings-remapper/
 ├── README.md                           # Full engineering write-up, physics evaluation & 8-GPU benchmarks
-├── LICENSE                             # GPL-2.0-only (kernel/tools) + CC0-1.0 (documentation)
+├── LICENSE                             # GPL-2.0-only (kernel/tools) + CC-BY-4.0 (documentation)
 ├── kernel/
 │   ├── hbm_vrm.h                       # Pre-driver HBMVDD & A100 Strap-7 hook header
 │   ├── hbm_vrm.c                       # Pre-driver MP2888B (0x26) I2C unlock/ramp + 3-way A100 CL=42 pre-scrub

@@ -1,13 +1,29 @@
-GNU GENERAL PUBLIC LICENSE
-Version 2, June 1991
+GPL-2.0-only (Kernel Modules & Derived Tools) + CC BY 4.0 (Documentation)
 
-SPDX-License-Identifier: GPL-2.0-only
+Copyright (c) 2026-2027 repeaterdroid
 
-Kernel integration modules (`kernel/hbm_vrm.c`, `kernel/hbm_vrm.h`) and host MMIO tools
-(`tools/hbm_mclk_fb.c`, `tools/clean_rrl_inforom.py`) that interface with or derive from
-`gpu-unlock` / `170tune` are licensed under the GNU General Public License v2.0 only
-(GPL-2.0-only). See https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt for the full text.
+-------------------------------------------------------------------------------
+1. KERNEL MODULES & DERIVED TOOLS — GNU General Public License v2.0 only
+   (kernel/hbm_vrm.c, kernel/hbm_vrm.h, tools/hbm_mclk_fb.c, tools/clean_rrl_inforom.py)
+   SPDX-License-Identifier: GPL-2.0-only
+-------------------------------------------------------------------------------
 
-All original reverse-engineering documentation, register maps, PMBus protocols, timing
-derivations, and benchmark analyses in `README.md` and `kernel/gpu_unlock_integration.md`
-are additionally dedicated to the public domain under CC0 1.0 Universal.
+Kernel integration modules (kernel/hbm_vrm.c, kernel/hbm_vrm.h) and host tools
+(tools/hbm_mclk_fb.c, tools/clean_rrl_inforom.py) that integrate with or derive
+from gpu-unlock / 170tune remain licensed under the GNU General Public License
+v2.0 only (GPL-2.0-only). Full text:
+https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt
+
+-------------------------------------------------------------------------------
+2. DOCUMENTATION & BENCHMARK ANALYSES — Creative Commons Attribution 4.0 International
+   (README.md, kernel/gpu_unlock_integration.md)
+   SPDX-License-Identifier: CC-BY-4.0
+-------------------------------------------------------------------------------
+
+All original reverse-engineering documentation, register maps, PMBus protocols,
+timing derivations, and benchmark analyses in README.md and
+kernel/gpu_unlock_integration.md are licensed under Creative Commons Attribution
+4.0 International (CC BY 4.0) — free to share and adapt for any purpose with
+appropriate credit (crediting repeaterdroid and upstream references).
+
+Full legal code: https://creativecommons.org/licenses/by/4.0/legalcode
