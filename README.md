@@ -248,5 +248,10 @@ cmp170hx-hbm-vhbm-timings-remapper/
 
 ## Credits & References
 - [`Zagitta/gpu-unlock`](https://github.com/Zagitta/gpu-unlock) (`3.0.0`) — Pre-driver Booter/PLM transaction framework, NISO ECC scrub, and `patch_inforom.py`
-- `170tune` / `cmpunlocker` — GA100 `FB_STOP` `HBMPLL` switching & `CONFIG0..4` field characterization
-- Companion hardware unlock write-up: [`repeaterdroid/cmp170hx-mig-nvdec-nvjpg-ofa-unlock`](https://github.com/repeaterdroid/cmp170hx-mig-nvdec-nvjpg-ofa-unlock)
+- [`vektorprime/170tune`](https://github.com/vektorprime/170tune) / `cmpunlocker` — GA100 `FB_STOP` `HBMPLL` switching & `CONFIG0..4` field characterization
+- Companion repositories in this series:
+  - [`repeaterdroid/cmp170hx-monitor-control-suite`](https://github.com/repeaterdroid/cmp170hx-monitor-control-suite) — Modular air/liquid telemetry, thermal physics, DrMOS VRM safety gate & 4 Hz VF/HBM governor suite
+  - [`repeaterdroid/gpu-power-pool`](https://github.com/repeaterdroid/gpu-power-pool) — Dynamic multi-GPU shared PSU & per-switch power-budget pooling daemon
+  - [`repeaterdroid/gpu-unlock`](https://github.com/repeaterdroid/gpu-unlock) (`suite-compat`) & [`repeaterdroid/170tune`](https://github.com/repeaterdroid/170tune) (`suite-compat`) — Companion forks with dynamic `72/80/96 GiB` LMR, Gen4 relink, multi-GPU markers & `hbm_mclk20`
+  - [`repeaterdroid/cmp170hx-tpc-hbm-rescue`](https://github.com/repeaterdroid/cmp170hx-tpc-hbm-rescue) — TPC/SM, L1/L2 SRAM & HBM stack/page rescue and blacklisting guide
+  - [`repeaterdroid/cmp170hx-mig-nvdec-nvjpg-ofa-unlock`](https://github.com/repeaterdroid/cmp170hx-mig-nvdec-nvjpg-ofa-unlock) — Unlocking 8-way MIG, 5× NVDEC, NVJPG0 & OFA0 via Chain 1 OTP FF records
